@@ -187,7 +187,8 @@ function sanitizePointer(pointer) {
 }
 
 function formatInlineCode(text) {
-  const sanitized = sanitizePointer(text);
+  // The empty JSON Pointer denotes the whole document; an empty code span is invalid.
+  const sanitized = text === '' ? '""' : sanitizePointer(text);
   // Find the longest sequence of consecutive backticks
   const matches = sanitized.match(/`+/g);
   let maxBackticks = 0;

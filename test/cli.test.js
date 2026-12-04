@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtemp, rm, readFile } from 'node:fs/promises';
+import { mkdtemp, rm, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -49,4 +49,55 @@ test('redact CLI does not print payload and refuses overwrite', async t => {
   assert.equal(data.customer.email, '[REDACTED]');
   assert.equal(data.metadata.apiToken, '[REDACTED]');
   assert.equal(cli('redact', 'examples/order.created.json', '--output', output).status, 2);
+});
+
+test('markdown compare preserves report structure for synthetic arbitrary keys', async t => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'lens-markdown-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const before = path.join(dir, 'before.json');
+  const after = path.join(dir, 'after.json');
+  await writeFile(before, JSON.stringify({
+    'removed|field': true,
+    items: [{ details: [{ price: 1 }] }],
+    'unicode-é': false,
+  }));
+  await writeFile(after, JSON.stringify({
+    '<b>**text**</b>': true,
+    'x`\n### forged heading': true,
+    items: [{ details: [{ price: null }, { price: 'synthetic-value' }] }],
+    'unicode-é': 1,
+  }));
+  const result = cli('compare', before, after, '--format', 'markdown', '--fail-on-drift');
+  assert.equal(result.status, 1, result.stderr);
+  assert.deepEqual(result.stdout.trimEnd().split('\n'), [
+    '### Webhook sample comparison',
+    '',
+    '> This report describes structural differences between two payload samples. It does not guarantee compatibility or requiredness.',
+    '',
+    '#### Summary',
+    '- Added paths: 2',
+    '- Removed paths: 1',
+    '- Type changes: 2',
+    '',
+    '#### Added',
+    '- `/<b>**text**<~1b>`',
+    '- `` /x`\\n### forged heading ``',
+    '',
+    '#### Removed',
+    '- `/removed|field`',
+    '',
+    '#### Type changes',
+    '- `/items/*/details/*/price`: `number` → `null` | `string`',
+    '- `/unicode-é`: `boolean` → `number`',
+  ]);
+  assert.ok(!result.stdout.includes('synthetic-value'));
+  const unchanged = cli('compare', before, before, '--format', 'markdown', '--fail-on-drift');
+  assert.equal(unchanged.status, 0, unchanged.stderr);
+  assert.equal(unchanged.stdout.match(/^_None_$/gm)?.length, 3);
+  await writeFile(before, JSON.stringify(1));
+  await writeFile(after, JSON.stringify('synthetic-root'));
+  const root = cli('compare', before, after, '--format', 'markdown');
+  assert.equal(root.status, 0, root.stderr);
+  assert.ok(root.stdout.split('\n').includes('- `""`: `number` → `string`'));
+  assert.ok(!root.stdout.includes('synthetic-root'));
 });
